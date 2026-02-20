@@ -22,6 +22,7 @@ const {
   resolveDiscordMessageChannelId,
   resolveDiscordMessageText,
   resolveForwardedMediaList,
+  resolveMediaList,
 } = await import("./message-utils.js");
 
 function asMessage(payload: Record<string, unknown>): Message {
@@ -124,7 +125,103 @@ describe("resolveForwardedMediaList", () => {
   });
 });
 
+describe("resolveMediaList", () => {
+  beforeEach(() => {
+    fetchRemoteMedia.mockReset();
+    saveMediaBuffer.mockReset();
+  });
+
+  it("includes attachments from referencedMessage when current message has none", async () => {
+    const attachment = {
+      id: "ref-att-1",
+      url: "https://cdn.discordapp.com/attachments/1/ref-image.png",
+      filename: "ref-image.png",
+      content_type: "image/png",
+    };
+    fetchRemoteMedia.mockResolvedValueOnce({
+      buffer: Buffer.from("image"),
+      contentType: "image/png",
+    });
+    saveMediaBuffer.mockResolvedValueOnce({
+      path: "/tmp/ref-image.png",
+      contentType: "image/png",
+    });
+
+    const result = await resolveMediaList(
+      asMessage({
+        attachments: [],
+        referencedMessage: { attachments: [attachment] },
+      }),
+      2048,
+    );
+
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(fetchRemoteMedia).toHaveBeenCalledWith({
+      url: attachment.url,
+      filePathHint: attachment.filename,
+    });
+    expect(result).toEqual([
+      {
+        path: "/tmp/ref-image.png",
+        contentType: "image/png",
+        placeholder: "<media:image>",
+      },
+    ]);
+  });
+
+  it("deduplicates same attachment across message and referenced_message", async () => {
+    const attachment = {
+      id: "dup-att",
+      url: "https://cdn.discordapp.com/attachments/1/dup.png",
+      filename: "dup.png",
+      content_type: "image/png",
+    };
+    fetchRemoteMedia.mockResolvedValueOnce({
+      buffer: Buffer.from("image"),
+      contentType: "image/png",
+    });
+    saveMediaBuffer.mockResolvedValueOnce({
+      path: "/tmp/dup.png",
+      contentType: "image/png",
+    });
+
+    const result = await resolveMediaList(
+      asMessage({
+        attachments: [attachment],
+        rawData: {
+          referenced_message: {
+            attachments: { [attachment.id]: attachment },
+          },
+        },
+      }),
+      2048,
+    );
+
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(result).toHaveLength(1);
+  });
+});
+
 describe("resolveDiscordMessageText", () => {
+  it("prefers message content over attachment placeholder", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: "look at this",
+        attachments: [
+          {
+            id: "att-1",
+            filename: "image.png",
+            content_type: "image/png",
+            url: "https://cdn.discordapp.com/attachments/1/image.png",
+          },
+        ],
+      }),
+      { includeForwarded: false },
+    );
+
+    expect(text).toBe("look at this");
+  });
+
   it("includes forwarded message snapshots in body text", () => {
     const text = resolveDiscordMessageText(
       asMessage({
@@ -151,6 +248,40 @@ describe("resolveDiscordMessageText", () => {
 
     expect(text).toContain("[Forwarded message from @Bob]");
     expect(text).toContain("forwarded hello");
+  });
+
+  it("prefers snapshot content over snapshot attachment placeholder", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        rawData: {
+          message_snapshots: [
+            {
+              message: {
+                content: "snapshot text",
+                attachments: [
+                  {
+                    id: "snap-1",
+                    filename: "snap.png",
+                    content_type: "image/png",
+                    url: "https://cdn.discordapp.com/attachments/1/snap.png",
+                  },
+                ],
+                author: {
+                  id: "u2",
+                  username: "Bob",
+                  discriminator: "0",
+                },
+              },
+            },
+          ],
+        },
+      }),
+      { includeForwarded: true },
+    );
+
+    expect(text).toContain("[Forwarded message from @Bob]");
+    expect(text).toContain("snapshot text");
+    expect(text).not.toContain("<media:image> (1 image)");
   });
 });
 

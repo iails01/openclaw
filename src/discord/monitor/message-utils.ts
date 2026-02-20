@@ -20,8 +20,22 @@ export type DiscordChannelInfo = {
 
 type DiscordMessageWithChannelId = Message & {
   channel_id?: unknown;
-  rawData?: { channel_id?: unknown };
+  rawData?: {
+    channel_id?: unknown;
+    referenced_message?: {
+      attachments?: DiscordAttachmentsInput;
+    };
+  };
+  referencedMessage?: {
+    attachments?: DiscordAttachmentsInput;
+  } | null;
 };
+
+type DiscordAttachmentsInput =
+  | APIAttachment[]
+  | Record<string, APIAttachment>
+  | null
+  | undefined;
 
 type DiscordSnapshotAuthor = {
   id?: string | null;
@@ -126,7 +140,13 @@ export async function resolveMediaList(
   message: Message,
   maxBytes: number,
 ): Promise<DiscordMediaInfo[]> {
-  const attachments = message.attachments ?? [];
+  const messageWithReference = message as DiscordMessageWithChannelId;
+  const primaryAttachments = normalizeDiscordAttachments(message.attachments);
+  const referencedAttachments = normalizeDiscordAttachments(
+    messageWithReference.referencedMessage?.attachments ??
+      messageWithReference.rawData?.referenced_message?.attachments,
+  );
+  const attachments = dedupeDiscordAttachments([...primaryAttachments, ...referencedAttachments]);
   if (attachments.length === 0) {
     return [];
   }
@@ -220,12 +240,47 @@ function isImageAttachment(attachment: APIAttachment): boolean {
   return /\.(avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)$/.test(name);
 }
 
-function buildDiscordAttachmentPlaceholder(attachments?: APIAttachment[]): string {
-  if (!attachments || attachments.length === 0) {
+function normalizeDiscordAttachments(attachments: DiscordAttachmentsInput): APIAttachment[] {
+  if (!attachments) {
+    return [];
+  }
+  if (Array.isArray(attachments)) {
+    return attachments.filter(Boolean);
+  }
+  if (typeof attachments !== "object") {
+    return [];
+  }
+  return Object.values(attachments).filter(Boolean);
+}
+
+function dedupeDiscordAttachments(attachments: APIAttachment[]): APIAttachment[] {
+  const out: APIAttachment[] = [];
+  const seen = new Set<string>();
+  for (const attachment of attachments) {
+    if (!attachment || typeof attachment !== "object") {
+      continue;
+    }
+    const key = String(
+      attachment.id ?? attachment.url ?? attachment.proxy_url ?? attachment.filename ?? "",
+    )
+      .trim()
+      .toLowerCase();
+    if (!key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(attachment);
+  }
+  return out;
+}
+
+function buildDiscordAttachmentPlaceholder(attachments: DiscordAttachmentsInput): string {
+  const normalized = normalizeDiscordAttachments(attachments);
+  if (normalized.length === 0) {
     return "";
   }
-  const count = attachments.length;
-  const allImages = attachments.every(isImageAttachment);
+  const count = normalized.length;
+  const allImages = normalized.every(isImageAttachment);
   const label = allImages ? "image" : "file";
   const suffix = count === 1 ? label : `${label}s`;
   const tag = allImages ? "<media:image>" : "<media:document>";
